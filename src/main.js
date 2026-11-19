@@ -602,8 +602,13 @@ async function main() {
     const pushBatch = async (batch, eventName) => {
         if (batch.length === 0 || limitReached) return;
         try {
+            // Count our own event directly. ChargeResult.chargedCount sums every
+            // event charged for the push (including apify-default-dataset-item
+            // when it is configured), so it reads 2x the address count.
+            const manager = Actor.getChargingManager();
+            const before = eventName ? manager.getChargedEventCount(eventName) : 0;
             const result = await Actor.pushData(batch, eventName);
-            const chargedNow = result?.chargedCount ?? 0;
+            const chargedNow = eventName ? manager.getChargedEventCount(eventName) - before : 0;
             charged += chargedNow;
             if (eventName && result?.eventChargeLimitReached) {
                 // At the limit the SDK saves only the items it could charge.
