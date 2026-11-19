@@ -1,6 +1,6 @@
 # 📧 Email Verifier — Bulk Email Validation on Apify
 
-**Validate thousands of email addresses per run with 99.9% accuracy — at $0.30 per 1,000 validations, the cheapest email verification on the Apify marketplace.**
+**Validate thousands of email addresses per run with 99.9% accuracy — at $0.70 per 1,000 validations, including B2B catch-all resolution that most verifiers skip.**
 
 > **Requires a paid Apify plan.** Free-plan runs exit straight away without verifying or charging anything. For free verification, use the [Free Email Verifier](https://apify.com/cold_email_master/free-email-verifier) — same checks, 50 addresses per run.
 
@@ -13,7 +13,7 @@ Powered by [Verimailx](https://api.verimailx.com) and wrapped as a plug-and-play
 | | |
 |---|---|
 | 🎯 **Accuracy** | 99.9% across valid, invalid, and catch-all detection |
-| 💸 **Price** | $0.30 / 1,000 validations — cheapest on Apify |
+| 💸 **Price** | $0.70 / 1,000 validations, catch-all resolution included |
 | ⚡ **Throughput** | Asynchronous jobs — submit the whole list at once, no size ceiling |
 | 🧹 **Clean output** | One structured record per email, ready to export as CSV or JSON |
 | 🔌 **Zero infra** | No SMTP, no DNS, no proxy rotation — the Actor handles it all |
@@ -134,14 +134,14 @@ One structured record per email, pushed to the run's default dataset. Export as 
 
 Apify pays a developer only for runs started by users on a paid plan, while every run still costs real verification credits. Rather than quietly absorb that, this Actor checks the caller's plan before doing anything: a free-plan run stops immediately, verifies nothing, charges nothing, and finishes with a status message pointing to the free edition. No addresses are consumed and no partial results are produced.
 
-**$0.30 per 1,000 validations** — billed per email checked, not per run. Submit 47 emails, you pay for 47. Submit 12,000, you pay for 12,000.
+**$0.70 per 1,000 validations**, plus a small $0.0015 fee per run. Submit 47 emails, you pay for 47. Submit 12,000, you pay for 12,000. Batching addresses into one run instead of one run per address keeps the per-run fee negligible.
 
 | Volume | Cost |
 |---|---:|
-| 100 emails | $0.03 |
-| 1,000 emails | $0.30 |
-| 10,000 emails | $3.00 |
-| 100,000 emails | $30.00 |
+| 100 emails | $0.07 |
+| 1,000 emails | $0.70 |
+| 10,000 emails | $7.00 |
+| 100,000 emails | $70.00 |
 
 > You pay per address verified. Apify's platform fee (20%) is included in the per-email rate, and a job that fails on the verification side is refunded automatically.
 
@@ -149,7 +149,7 @@ Apify pays a developer only for runs started by users on a paid plan, while ever
 
 | Service | Per 1,000 validations |
 |---|---:|
-| **Email Verifier (this Actor)** | **$0.30** |
+| **Email Verifier (this Actor)** | **$0.70** |
 | ZeroBounce | $1.50 – $4.00 |
 | NeverBounce | $0.80 – $2.00 |
 | Hunter | $1.00 |

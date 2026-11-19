@@ -1,10 +1,13 @@
 {
     "actorSpecification": 1,
     "name": "email-verifier-validator",
-    "title": "Bulk Email Verifier & Validator | SMTP & Catch-All | $0.30/1k",
+    "title": "Email Verifier & Validator | Verifies B2B Catch-All | $0.70/1k",
     "description": "Bulk email verifier and validator that cleans email lists before outreach. Checks RFC syntax, DNS, MX records and SMTP handshake, with disposable, role-based and catch-all detection.",
     "version": "0.0",
     "buildTag": "latest",
+    "minMemoryMbytes": 128,
+    "maxMemoryMbytes": 1024,
+    "defaultMemoryMbytes": "min(172 + get(input, 'emails.length', 0) * 0.0054 + min(get(input, 'emailFileUrl.length', 0) + get(input, 'datasetId.length', 0), 1) * 1024, 1024)",
     "meta": {
         "template": "empty"
     },

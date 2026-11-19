@@ -10,7 +10,8 @@ const log = {
 // Environment variable holding the Verimailx API key.
 // Set it in the Apify console under "Environment variables" / Secrets.
 const API_KEY_ENV = 'APIFY-VERIMAILX-API-KEY';
-const VERIMAILX_BASE = 'https://api.verimailx.com';
+// Overridable only for local testing against a mock server.
+const VERIMAILX_BASE = process.env.VERIMAILX_BASE_URL || 'https://api.verimailx.com';
 const BULK_ENDPOINT = `${VERIMAILX_BASE}/bulk-validate`;
 
 // Bulk validation is asynchronous: the submit returns 202 with a job id, and the
@@ -22,8 +23,14 @@ const POLL_TIMEOUT_MS = 60_000;
 const DOWNLOAD_TIMEOUT_MS = 180_000;
 
 // The API documents a 5-10 second polling cadence. Seven keeps us comfortably
-// inside even the Free plan's 1 request/second rate limit.
+// inside even the Free plan's 1 request/second rate limit, and a job needs that
+// long anyway to pass controller -> worker -> controller.
 const POLL_INTERVAL_MS = 7_000;
+
+// Results are saved and charged in batches. One pushData + one charge call per
+// address meant two API round-trips per row, which stretched a 20k list into
+// tens of minutes of billed run time.
+const PUSH_BATCH_SIZE = 500;
 
 // Upper bound on how long to wait for a job. The Actor's own run timeout is the
 // real limit; this only stops a wedged job from polling forever.
@@ -378,10 +385,14 @@ async function pollJob(statusUrl, apiKey, jobId) {
     }
 }
 
-// Minimal RFC 4180 CSV parser: handles quoted fields, escaped quotes and
-// embedded newlines. Returns an array of objects keyed by the header row.
-function parseCsv(text) {
-    const rows = [];
+// Minimal RFC 4180 CSV reader: handles quoted fields, escaped quotes and
+// embedded newlines. Yields one row (array of fields) at a time.
+//
+// It is a generator on purpose: building every row, then every record object,
+// kept three copies of a large results file alive at once, which is what set
+// this Actor's memory floor. Streaming rows lets the run size its memory to the
+// file alone, so small runs can use the platform minimum.
+function* iterCsvRows(text) {
     let row = [];
     let field = '';
     let inQuotes = false;
@@ -401,18 +412,26 @@ function parseCsv(text) {
         if (c === '"') { inQuotes = true; continue; }
         if (c === ',') { row.push(field); field = ''; continue; }
         if (c === '\r') continue;
-        if (c === '\n') { row.push(field); rows.push(row); row = []; field = ''; continue; }
+        if (c === '\n') { row.push(field); yield row; row = []; field = ''; continue; }
         field += c;
     }
-    if (field !== '' || row.length > 0) { row.push(field); rows.push(row); }
+    if (field !== '' || row.length > 0) { row.push(field); yield row; }
+}
 
-    if (rows.length === 0) return { headers: [], records: [] };
-    const headers = rows[0].map((h) => h.trim());
-    const records = rows.slice(1)
-        .filter((r) => r.some((v) => v !== ''))
-        .map((r) => Object.fromEntries(headers.map((h, idx) => [h, (r[idx] ?? '').trim()])));
+// Header row first, then one object per non-empty data row, keyed by header.
+function readCsv(text) {
+    const rows = iterCsvRows(text);
+    const first = rows.next();
+    const headers = first.done ? [] : first.value.map((h) => h.trim());
 
-    return { headers, records };
+    function* records() {
+        for (const r of rows) {
+            if (!r.some((v) => v !== '')) continue;
+            yield Object.fromEntries(headers.map((h, idx) => [h, (r[idx] ?? '').trim()]));
+        }
+    }
+
+    return { headers, records: records() };
 }
 
 // Pull every address out of a plain-text or CSV body.
@@ -460,6 +479,13 @@ async function readEmailsFromDataset(datasetId, field) {
     return collected;
 }
 
+// Append without spreading: `push(...list)` passes every element as a function
+// argument and overflows the call stack at roughly 120k items, which crashed
+// runs on large pasted lists and big files.
+function appendAll(target, items) {
+    for (const item of items) target.push(item);
+}
+
 // Gather addresses from every input source the actor accepts.
 async function collectEmails(input) {
     const collected = [];
@@ -469,19 +495,19 @@ async function collectEmails(input) {
     }
 
     if (Array.isArray(input?.emails)) {
-        collected.push(...input.emails.filter((e) => typeof e === 'string'));
+        appendAll(collected, input.emails.filter((e) => typeof e === 'string'));
     }
 
     if (typeof input?.emailFileUrl === 'string' && input.emailFileUrl.trim()) {
         const fromFile = await readEmailsFromUrl(input.emailFileUrl.trim());
         log.info(`Read ${fromFile.length} address(es) from ${input.emailFileUrl.trim()}`);
-        collected.push(...fromFile);
+        appendAll(collected, fromFile);
     }
 
     if (typeof input?.datasetId === 'string' && input.datasetId.trim()) {
         const fromDataset = await readEmailsFromDataset(input.datasetId.trim(), input.datasetField?.trim());
         log.info(`Read ${fromDataset.length} address(es) from dataset ${input.datasetId.trim()}`);
-        collected.push(...fromDataset);
+        appendAll(collected, fromDataset);
     }
 
     return collected;
@@ -553,7 +579,7 @@ async function main() {
         log.warning('='.repeat(78));
         log.warning(`This free Actor verifies up to ${FREE_TIER_LIMIT} addresses per run.`);
         log.warning(`You submitted ${deduped.length}, so ${deduped.length - FREE_TIER_LIMIT} were NOT checked.`);
-        log.warning('For unlimited runs at $0.30 per 1,000, use the full version:');
+        log.warning('For unlimited runs at $0.70 per 1,000, use the full version:');
         log.warning('https://apify.com/cold_email_master/bulk-email-verifier-validator');
         log.warning('='.repeat(78));
     }
@@ -567,26 +593,44 @@ async function main() {
 
     let saved = 0;
     let charged = 0;
+    let limitReached = false;
 
-    const safePush = async (record) => {
+    // Save a batch of records; when eventName is given, charge for each saved
+    // record in the same call. The SDK pushes only as many items as the user's
+    // spending limit still covers and charges exactly those, so a record is never
+    // charged without being saved, nor saved past the limit unpaid.
+    const pushBatch = async (batch, eventName) => {
+        if (batch.length === 0 || limitReached) return;
         try {
-            await Actor.pushData(record);
-            saved += 1;
-            return true;
+            const result = await Actor.pushData(batch, eventName);
+            const chargedNow = result?.chargedCount ?? 0;
+            charged += chargedNow;
+            if (eventName && result?.eventChargeLimitReached) {
+                // At the limit the SDK saves only the items it could charge.
+                saved += chargedNow;
+                limitReached = true;
+                log.warning(`Reached the maximum cost you set for this run after ${saved} result(s); stopping here.`);
+            } else {
+                // Below the limit the whole batch is saved. (Off-platform, or
+                // without pay-per-event, nothing is charged but all is saved.)
+                saved += batch.length;
+            }
         } catch (pushError) {
-            log.error(`Could not save the result for ${record.email}: ${pushError?.message ?? pushError}`);
-            return false;
+            log.error(`Could not save a batch of ${batch.length} result(s) (first: ${batch[0]?.email}): ${pushError?.message ?? pushError}`);
+        }
+    };
+
+    // Uncharged records (syntax-only and errors), saved in batches.
+    const pushUncharged = async (records) => {
+        for (let i = 0; i < records.length; i += PUSH_BATCH_SIZE) {
+            await pushBatch(records.slice(i, i + PUSH_BATCH_SIZE));
         }
     };
 
     // Syntax-only path: no API calls, no charges.
     if (!hasApiKey) {
         log.info(`Checking ${emails.length} address(es), syntax only.`);
-        for (const email of emails) {
-            const result = toSyntaxOnlyResult(email);
-            await safePush(result);
-            log.info(`${result.email} -> ${result.overall} (syntax-only, not charged)`);
-        }
+        await pushUncharged(emails.map(toSyntaxOnlyResult));
         log.info(`Done. saved=${saved} charged=0`);
         await Actor.exit();
         return;
@@ -625,7 +669,7 @@ async function main() {
         final = await pollJob(statusUrl, apiKey, job.job_id);
     } catch (err) {
         log.error(err.message);
-        for (const email of emails) await safePush(toErrorResult(email, err.message, 'full'));
+        await pushUncharged(emails.map((email) => toErrorResult(email, err.message, 'full')));
         await Actor.fail(err.message);
         return;
     }
@@ -654,35 +698,36 @@ async function main() {
         return;
     }
 
-    const { headers, records } = parseCsv(csvText);
+    const { headers, records } = readCsv(csvText);
     // Logged so the exact column names of a real results file are visible in
     // the run log rather than inferred.
     log.info(`Results CSV columns: ${headers.join(', ') || '(none)'}`);
 
-    if (records.length === 0) {
+    // Charge only for addresses that reached a verdict, and only for records
+    // that were saved. The free edition never charges.
+    const eventName = isFreeTier ? undefined : CHARGE_EVENT;
+    let rowCount = 0;
+    let batch = [];
+    for (const record of records) {
+        if (limitReached) break;
+        rowCount += 1;
+        batch.push(rowToActorResult(record));
+        if (batch.length >= PUSH_BATCH_SIZE) {
+            await pushBatch(batch, eventName);
+            batch = [];
+        }
+    }
+    await pushBatch(batch, eventName);
+    csvText = null;
+
+    if (rowCount === 0) {
         const message = 'The results file contained no rows.';
         log.error(message);
         await Actor.fail(message);
         return;
     }
 
-    for (const record of records) {
-        const result = rowToActorResult(record);
-        const ok = await safePush(result);
-
-        // Charge only for addresses that reached a verdict, and only once the
-        // row is safely in the dataset. The free edition never charges.
-        if (ok && !isFreeTier) {
-            try {
-                await Actor.charge({ eventName: CHARGE_EVENT, count: 1 });
-                charged += 1;
-            } catch (chargeError) {
-                log.warning(`Could not charge for ${result.email}: ${chargeError?.message ?? chargeError}`);
-            }
-        }
-    }
-
-    const missing = emails.length - records.length;
+    const missing = limitReached ? 0 : emails.length - rowCount;
     if (missing > 0) {
         log.warning(`${missing} submitted address(es) were not present in the results file.`);
     }
