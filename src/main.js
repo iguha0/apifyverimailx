@@ -25,7 +25,18 @@ const DOWNLOAD_TIMEOUT_MS = 180_000;
 // The API documents a 5-10 second polling cadence. Seven keeps us comfortably
 // inside even the Free plan's 1 request/second rate limit, and a job needs that
 // long anyway to pass controller -> worker -> controller.
-const POLL_INTERVAL_MS = 7_000;
+const POLL_INTERVAL_MS = 2_000;
+
+// Synchronous fast path. Lists of up to WAIT_MAX_EMAILS are submitted with
+// "wait": true; the service then holds the call (up to ~25 s) and answers 200
+// with the per-address results inline, so the run needs no polling and no CSV
+// download. If the job is not done in time, or the list is longer, the service
+// answers 202 exactly as before and the polling path below takes over.
+const WAIT_MAX_EMAILS = 100;
+// Must comfortably exceed the server's own ~25 s hold. A client-side timeout
+// here would leave a job created (and credits reserved) that this run could
+// no longer find, so err on the long side.
+const WAIT_SUBMIT_TIMEOUT_MS = 45_000;
 
 // Results are saved and charged in batches. One pushData + one charge call per
 // address meant two API round-trips per row, which stretched a 20k list into
@@ -213,6 +224,43 @@ function rowToActorResult(row) {
     };
 }
 
+// Turn one inline result from the synchronous ("wait": true) response into the
+// same dataset record shape the CSV path produces. The JSON carries booleans
+// (is_role_based, is_disposable) where the CSV carried names, so the role is
+// taken from the local part and the provider from the domain.
+function jsonToActorResult(item) {
+    const email = String(pick(item, 'email') ?? '').trim().toLowerCase();
+    const verdict = String(pick(item, 'result', 'status') ?? 'unknown');
+    const verdictKey = verdict.toLowerCase().replace(/[^a-z]/g, '');
+    const overall = mapResult(verdict);
+
+    const smtpCode = toNumber(pick(item, 'smtp_code'));
+    const smtpValid = toBool(pick(item, 'smtp_valid')) ?? (smtpCode === null ? null : smtpCode === 250);
+
+    const roleName = pick(item, 'role', 'role_name', 'role_detected');
+    const isRole = toBool(pick(item, 'is_role_based'));
+    const provider = pick(item, 'disposable_provider');
+    const isDisposable = toBool(pick(item, 'is_disposable'));
+    const [localPart = '', domain = ''] = email.split('@');
+
+    return {
+        email,
+        overall,
+        safeToSend: overall === 'valid',
+        result: verdict,
+        deliverabilityScore: toNumber(pick(item, 'deliverability_score', 'score')),
+        syntaxValid: toBool(pick(item, 'syntax_valid')) ?? isValidSyntax(email),
+        dnsValid: toBool(pick(item, 'dns_valid')),
+        mxValid: toBool(pick(item, 'mx_valid')),
+        smtpValid,
+        catchAll: verdictKey === 'catchall',
+        roleName: roleName ? String(roleName) : (isRole ? localPart : null),
+        disposableProvider: provider ? String(provider) : (isDisposable ? domain : null),
+        validationMode: 'full',
+        checkedAt: String(pick(item, 'checked_at') ?? new Date().toISOString()),
+    };
+}
+
 // Build a syntax-only result for an email when no API key is configured.
 // MX / SMTP / flags are null because those checks were not performed, and
 // these results are never charged for.
@@ -273,12 +321,13 @@ async function request(url, options, timeoutMs, what) {
 
 // Submit the whole list. Returns 202 with a job id; credits are deducted at
 // submission and refunded automatically by the service if the job fails.
-async function submitJob(emails, apiKey) {
+async function submitJob(emails, apiKey, { wait = false } = {}) {
+    const body = wait ? { emails, wait: true } : { emails };
     const response = await request(BULK_ENDPOINT, {
         method: 'POST',
         headers: { 'X-API-Key': apiKey, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ emails }),
-    }, SUBMIT_TIMEOUT_MS, 'Verimailx');
+        body: JSON.stringify(body),
+    }, wait ? WAIT_SUBMIT_TIMEOUT_MS : SUBMIT_TIMEOUT_MS, 'Verimailx');
 
     const text = await response.text().catch(() => '');
     if (!response.ok) {
@@ -307,7 +356,7 @@ async function submitJob(emails, apiKey) {
 //   - never seen yet  -> still registering. Wait, generously.
 //   - seen then gone  -> the job really has vanished. Fail fast.
 const NOT_FOUND_GRACE_MS = 5 * 60 * 1000;
-const MAX_NOT_FOUND_AFTER_SEEN = 5;
+const MAX_NOT_FOUND_AFTER_SEEN = 15;
 
 // Poll until the job reaches a terminal state.
 async function pollJob(statusUrl, apiKey, jobId) {
@@ -662,14 +711,58 @@ async function main() {
     const edition = isFreeTier ? ' (free edition, not charged)' : '';
     log.info(`Submitting ${emails.length} address(es) for verification${edition}...`);
 
+    const useWait = emails.length <= WAIT_MAX_EMAILS;
     let job;
     try {
-        job = await submitJob(emails, apiKey);
+        job = await submitJob(emails, apiKey, { wait: useWait });
     } catch (err) {
         log.error(err.message);
         await Actor.fail(err.message);
         return;
     }
+
+    // Charge only for addresses that reached a verdict, and only for records
+    // that were saved. The free edition never charges.
+    const eventName = isFreeTier ? undefined : CHARGE_EVENT;
+
+    // Fast path: the service finished within the wait window and returned the
+    // results inline. Results are matched by email, never by position: the
+    // order is not guaranteed and addresses come back lowercased.
+    if (job?.status === 'completed' && Array.isArray(job.results)) {
+        log.info(`Job ${job.job_id ?? '?'} completed synchronously: ${job.results.length} result(s), ${job.credits_used ?? '?'} credit(s) used.`);
+        if (job.summary) {
+            const s = job.summary;
+            log.info(`Verified: valid=${s.valid ?? 0} invalid=${s.invalid ?? 0} unknown=${s.unknown ?? 0} catch_all=${s.catch_all ?? 0} disposable=${s.disposable ?? 0} role=${s.role ?? 0}`);
+        }
+        const wanted = new Set(emails);
+        const seen = new Set();
+        let fastBatch = [];
+        for (const item of job.results) {
+            if (limitReached) break;
+            const record = jsonToActorResult(item);
+            if (!record.email || seen.has(record.email)) continue;
+            seen.add(record.email);
+            fastBatch.push(record);
+            if (fastBatch.length >= PUSH_BATCH_SIZE) {
+                await pushBatch(fastBatch, eventName);
+                fastBatch = [];
+            }
+        }
+        await pushBatch(fastBatch, eventName);
+
+        const missingFast = limitReached ? 0 : [...wanted].filter((e) => !seen.has(e)).length;
+        if (missingFast > 0) log.warning(`${missingFast} submitted address(es) were not present in the results.`);
+
+        log.info(`Done. saved=${saved} charged=${charged} of ${emails.length} submitted.`);
+        if (saved === 0) {
+            await Actor.fail('No results could be saved. See the log for details.');
+            return;
+        }
+        await Actor.exit();
+        return;
+    }
+
+    if (useWait) log.info('Not finished within the wait window; continuing by polling.');
 
     log.info(`Job ${job.job_id} accepted: ${job.total ?? emails.length} address(es), ${job.credits_used ?? '?'} credit(s) reserved, ${job.credits_remaining ?? '?'} remaining.`);
     log.info('Verification runs server-side. This Actor polls until it finishes — no need to keep anything open.');
@@ -726,9 +819,6 @@ async function main() {
     // the run log rather than inferred.
     log.info(`Results CSV columns: ${headers.join(', ') || '(none)'}`);
 
-    // Charge only for addresses that reached a verdict, and only for records
-    // that were saved. The free edition never charges.
-    const eventName = isFreeTier ? undefined : CHARGE_EVENT;
     let rowCount = 0;
     let batch = [];
     for (const record of records) {
