@@ -513,8 +513,26 @@ async function collectEmails(input) {
     return collected;
 }
 
+// Set LEGACY_REDIRECT=1 on a retired copy of this Actor (the old $0.30 listing
+// builds from this same repo). Such runs stop at once, verify nothing, push
+// nothing and charge nothing, and fail with a message naming the replacement so
+// that callers' automations surface it instead of silently getting
+// syntax-only results.
+const REPLACEMENT_ACTOR_URL = 'https://apify.com/cold_email_master/bulk-email-verifier-validator';
+
 async function main() {
     await Actor.init();
+
+    if (process.env.LEGACY_REDIRECT === '1') {
+        const message = 'This Actor is retired and no longer verifies emails. '
+            + `Use cold_email_master/bulk-email-verifier-validator instead: ${REPLACEMENT_ACTOR_URL} `
+            + '(same input fields, full SMTP/MX verification with B2B catch-all resolution).';
+        log.warning('='.repeat(78));
+        log.warning(message);
+        log.warning('='.repeat(78));
+        await Actor.fail(message);
+        return;
+    }
 
     logPlanFlag();
 
