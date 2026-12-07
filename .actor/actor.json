@@ -7,7 +7,7 @@
     "buildTag": "latest",
     "minMemoryMbytes": 128,
     "maxMemoryMbytes": 1024,
-    "defaultMemoryMbytes": "min(172 + get(input, 'emails.length', 0) * 0.0054 + min(get(input, 'emailFileUrl.length', 0) + get(input, 'datasetId.length', 0), 1) * 1024, 1024)",
+    "defaultMemoryMbytes": "min(172 + get(input, 'emails.length', 0) * 0.0054 + min(get(input, 'emailFileUrl.length', 0) + get(input, 'datasetId.length', 0), 1) * 340, 1024)",
     "meta": {
         "template": "empty"
     },

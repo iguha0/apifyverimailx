@@ -22,9 +22,7 @@ const SUBMIT_TIMEOUT_MS = 60_000;
 const POLL_TIMEOUT_MS = 60_000;
 const DOWNLOAD_TIMEOUT_MS = 180_000;
 
-// The API documents a 5-10 second polling cadence. Seven keeps us comfortably
-// inside even the Free plan's 1 request/second rate limit, and a job needs that
-// long anyway to pass controller -> worker -> controller.
+// Minimum gap between two status checks of the same job.
 const POLL_INTERVAL_MS = 2_000;
 
 // Synchronous fast path. Lists of up to WAIT_MAX_EMAILS are submitted with
@@ -43,8 +41,23 @@ const WAIT_SUBMIT_TIMEOUT_MS = 45_000;
 // tens of minutes of billed run time.
 const PUSH_BATCH_SIZE = 500;
 
-// Upper bound on how long to wait for a job. The Actor's own run timeout is the
-// real limit; this only stops a wedged job from polling forever.
+// Lists longer than WAIT_MAX_EMAILS are split into about TARGET_JOBS jobs that
+// all run at once on the service, so one slow address only holds back its own
+// small job. Job size stays within these bounds.
+const CHUNK_MIN = 25;
+const CHUNK_MAX = 500;
+const TARGET_JOBS = 80;
+const SUBMIT_ATTEMPTS = 4;
+
+// Gap between consecutive status requests across all open jobs (~4 per second).
+const POLL_SPACING_MS = 250;
+
+// Stop collecting this long before the run's time limit, to leave time to save
+// results, record the unverified addresses and exit cleanly.
+const DEADLINE_SAFETY_MS = 20_000;
+
+// Upper bound on how long a run collects results. The run's own timeout is the
+// real limit; this only stops a wedged job from being polled forever.
 const MAX_POLL_MS = 6 * 60 * 60 * 1000;
 
 // Pay-per-event charge fired once per address that comes back with a verdict.
@@ -358,80 +371,73 @@ async function submitJob(emails, apiKey, { wait = false } = {}) {
 const NOT_FOUND_GRACE_MS = 5 * 60 * 1000;
 const MAX_NOT_FOUND_AFTER_SEEN = 15;
 
-// Poll until the job reaches a terminal state.
-async function pollJob(statusUrl, apiKey, jobId) {
-    const startedAt = Date.now();
-    let lastPercent = -1;
-    let notFound = 0;
-    let everSeen = false;
+// Check a job's status once, handing over any finished rows.
+//
+// The status endpoint takes `results=true` and then returns the rows finished
+// so far (marked `partial: true` while the job runs, `partial: false` once it
+// completes), in submission order. Every row goes to `onRows` the moment it is
+// seen, so a run that is cut short still keeps — and is paid for — every
+// address verified before the cut.
+//
+// Returns 'open', 'completed' or 'failed'. Sets job.error on failure.
+async function checkJob(job, apiKey, { onRows, onCompleted, finalSweep = false }) {
+    let payload;
+    try {
+        const response = await request(job.statusUrl, {
+            headers: { 'X-API-Key': apiKey },
+        }, POLL_TIMEOUT_MS, 'Verimailx status');
+        const text = await response.text().catch(() => '');
 
-    log.info(`Polling ${statusUrl} every ${POLL_INTERVAL_MS / 1000}s.`);
-
-    for (;;) {
-        if (Date.now() - startedAt > MAX_POLL_MS) {
-            throw new Error(`The verification job did not finish within ${Math.round(MAX_POLL_MS / 3600000)} hours.`);
-        }
-
-        await sleep(POLL_INTERVAL_MS);
-
-        let payload;
-        try {
-            const response = await request(statusUrl, {
-                headers: { 'X-API-Key': apiKey },
-            }, POLL_TIMEOUT_MS, 'Verimailx status');
-            const text = await response.text().catch(() => '');
-
-            if (response.status === 404) {
-                notFound += 1;
-                const waitedMs = Date.now() - startedAt;
-                const giveUp = everSeen
-                    ? notFound >= MAX_NOT_FOUND_AFTER_SEEN
-                    : waitedMs > NOT_FOUND_GRACE_MS;
-
-                if (giveUp) {
-                    throw new Error(
-                        `The status endpoint does not recognise job ${jobId} after `
-                        + `${Math.round(waitedMs / 1000)}s${everSeen ? ', having reported it earlier in this run' : ''}. `
-                        + `The submit returned it and the addresses were accepted, so the job is running — `
-                        + `but GET ${statusUrl} answers 404, so its results cannot be collected. `
-                        + `This is a fault in the verification service, not in this Actor. `
-                        + `Response: ${text.slice(0, 200)}`,
-                    );
-                }
-
-                log.warning(everSeen
-                    ? `Job ${jobId} vanished from the status endpoint (${notFound}/${MAX_NOT_FOUND_AFTER_SEEN}); retrying in ${POLL_INTERVAL_MS / 1000}s.`
-                    : `Job ${jobId} is still registering ${Math.round(waitedMs / 1000)}s after submit `
-                      + `(waiting up to ${Math.round(NOT_FOUND_GRACE_MS / 60000)} min); retrying in ${POLL_INTERVAL_MS / 1000}s.`);
-                continue;
+        if (response.status === 404) {
+            if (finalSweep) return 'open';
+            job.notFound += 1;
+            const waitedMs = Date.now() - job.submittedAt;
+            const giveUp = job.everSeen
+                ? job.notFound >= MAX_NOT_FOUND_AFTER_SEEN
+                : waitedMs > NOT_FOUND_GRACE_MS;
+            if (giveUp) {
+                job.error = `The status endpoint does not recognise job ${job.id} after `
+                    + `${Math.round(waitedMs / 1000)}s${job.everSeen ? ', having reported it earlier in this run' : ''}, `
+                    + 'so its results cannot be collected. This is a fault in the verification service, not in this Actor. '
+                    + `Response: ${text.slice(0, 200)}`;
+                return 'failed';
             }
-
-            if (!response.ok) {
-                // A transient poll failure is not a job failure — keep waiting.
-                log.warning(`Status check returned ${response.status}; retrying in ${POLL_INTERVAL_MS / 1000}s.`);
-                continue;
-            }
-
-            notFound = 0;
-            everSeen = true;
-            payload = JSON.parse(text);
-        } catch (err) {
-            if (err?.message?.includes('does not recognise job')) throw err;
-            log.warning(`Status check failed (${err?.message ?? err}); retrying in ${POLL_INTERVAL_MS / 1000}s.`);
-            continue;
+            return 'open';
         }
 
-        const percent = Number(payload?.progress_percent);
-        if (Number.isFinite(percent) && percent !== lastPercent) {
-            lastPercent = percent;
-            log.info(`Verifying… ${percent}% (${payload.processed ?? '?'}/${payload.total ?? '?'})`);
+        // A transient status failure is not a job failure — check again later.
+        if (!response.ok) {
+            if (!finalSweep) log.warning(`Status check for job ${job.id} returned ${response.status}; will retry.`);
+            return 'open';
         }
 
-        if (payload?.status === 'completed') return payload;
-        if (payload?.status === 'failed') {
-            throw new Error(`Verimailx reported the job failed: ${payload.error ?? 'no reason given'}. Credits for a failed job are refunded automatically.`);
-        }
+        job.notFound = 0;
+        job.everSeen = true;
+        payload = JSON.parse(text);
+    } catch (err) {
+        if (!finalSweep) log.warning(`Status check for job ${job.id} failed (${err?.message ?? err}); will retry.`);
+        return 'open';
     }
+
+    if (Array.isArray(payload?.results) && payload.results.length > 0) {
+        await onRows(payload.results);
+    }
+
+    if (payload?.status === 'completed') {
+        await onCompleted(payload);
+        return 'completed';
+    }
+    if (payload?.status === 'failed') {
+        job.error = `Verimailx reported job ${job.id} failed: ${payload.error ?? 'no reason given'}. Credits for a failed job are refunded automatically.`;
+        return 'failed';
+    }
+
+    const percent = Number(payload?.progress_percent);
+    if (Number.isFinite(percent) && percent !== job.lastPercent) {
+        job.lastPercent = percent;
+        log.info(`Job ${job.label}: ${percent}% (${payload.processed ?? '?'}/${payload.total ?? '?'})`);
+    }
+    return 'open';
 }
 
 // Minimal RFC 4180 CSV reader: handles quoted fields, escaped quotes and
@@ -709,149 +715,203 @@ async function main() {
     }
 
     const edition = isFreeTier ? ' (free edition, not charged)' : '';
-    log.info(`Submitting ${emails.length} address(es) for verification${edition}...`);
-
-    const useWait = emails.length <= WAIT_MAX_EMAILS;
-    let job;
-    try {
-        job = await submitJob(emails, apiKey, { wait: useWait });
-    } catch (err) {
-        log.error(err.message);
-        await Actor.fail(err.message);
-        return;
-    }
+    log.info(`Verifying ${emails.length} address(es)${edition}...`);
 
     // Charge only for addresses that reached a verdict, and only for records
     // that were saved. The free edition never charges.
     const eventName = isFreeTier ? undefined : CHARGE_EVENT;
 
-    // Fast path: the service finished within the wait window and returned the
-    // results inline. Results are matched by email, never by position: the
-    // order is not guaranteed and addresses come back lowercased.
-    if (job?.status === 'completed' && Array.isArray(job.results)) {
-        log.info(`Job ${job.job_id ?? '?'} completed synchronously: ${job.results.length} result(s), ${job.credits_used ?? '?'} credit(s) used.`);
-        if (job.summary) {
-            const s = job.summary;
-            log.info(`Verified: valid=${s.valid ?? 0} invalid=${s.invalid ?? 0} unknown=${s.unknown ?? 0} catch_all=${s.catch_all ?? 0} disposable=${s.disposable ?? 0} role=${s.role ?? 0}`);
-        }
-        const wanted = new Set(emails);
-        const seen = new Set();
-        let fastBatch = [];
-        for (const item of job.results) {
+    // ---- Deadline -----------------------------------------------------------
+    // The run's real time limit is whatever the caller set (Make, n8n, Clay and
+    // API scripts often allow only a few minutes). Apify tells the run when it
+    // will be killed; stopping a little before that lets the run save and charge
+    // everything already verified and finish SUCCEEDED, instead of being killed
+    // with nothing saved, nothing charged and a TIMED-OUT mark on the Actor.
+    const timeoutAt = Actor.getEnv()?.timeoutAt
+        ?? process.env.ACTOR_TIMEOUT_AT ?? process.env.APIFY_TIMEOUT_AT ?? null;
+    const stopAt = timeoutAt ? new Date(timeoutAt).getTime() - DEADLINE_SAFETY_MS : Infinity;
+    if (Number.isFinite(stopAt)) {
+        log.info(`Run time limit ends at ${new Date(timeoutAt).toISOString()}; results are collected for ${Math.max(0, Math.round((stopAt - Date.now()) / 1000))}s.`);
+    }
+    const runStartedAt = Date.now();
+    const pastDeadline = () => Date.now() >= stopAt || Date.now() - runStartedAt > MAX_POLL_MS;
+
+    // ---- Collecting results -------------------------------------------------
+    const wanted = new Set(emails);
+    const seen = new Set();
+
+    // Pushes are serialised so the before/after charge count stays accurate.
+    let pushChain = Promise.resolve();
+    const enqueuePush = (batch) => {
+        pushChain = pushChain.then(() => pushBatch(batch, eventName));
+        return pushChain;
+    };
+
+    // Accept rows from a wait-mode answer, a partial poll or a completed poll.
+    // Rows are matched by address, never by position, and each address is
+    // saved and charged once however many times it is reported.
+    const takeRows = async (rows, toRecord) => {
+        let batch = [];
+        for (const row of rows) {
             if (limitReached) break;
-            const record = jsonToActorResult(item);
-            if (!record.email || seen.has(record.email)) continue;
+            const record = toRecord(row);
+            if (!record.email || seen.has(record.email) || !wanted.has(record.email)) continue;
             seen.add(record.email);
-            fastBatch.push(record);
-            if (fastBatch.length >= PUSH_BATCH_SIZE) {
-                await pushBatch(fastBatch, eventName);
-                fastBatch = [];
+            batch.push(record);
+            if (batch.length >= PUSH_BATCH_SIZE) {
+                await enqueuePush(batch);
+                batch = [];
             }
         }
-        await pushBatch(fastBatch, eventName);
+        if (batch.length > 0) await enqueuePush(batch);
+    };
+    const takeJsonRows = (rows) => takeRows(rows, jsonToActorResult);
 
-        const missingFast = limitReached ? 0 : [...wanted].filter((e) => !seen.has(e)).length;
-        if (missingFast > 0) log.warning(`${missingFast} submitted address(es) were not present in the results.`);
-
-        log.info(`Done. saved=${saved} charged=${charged} of ${emails.length} submitted.`);
-        if (saved === 0) {
-            await Actor.fail('No results could be saved. See the log for details.');
-            return;
-        }
-        await Actor.exit();
-        return;
-    }
-
-    if (useWait) log.info('Not finished within the wait window; continuing by polling.');
-
-    log.info(`Job ${job.job_id} accepted: ${job.total ?? emails.length} address(es), ${job.credits_used ?? '?'} credit(s) reserved, ${job.credits_remaining ?? '?'} remaining.`);
-    log.info('Verification runs server-side. This Actor polls until it finishes — no need to keep anything open.');
-
-    // Always poll the documented public endpoint, built from the job id.
-    //
-    // The submit response carries its own `status_url`, and following it is the
-    // obvious thing to do — but in practice that field has come back pointing at
-    // an internal host over plain http, which is unroutable from here and is not
-    // something any API consumer should be handed. The public base is documented
-    // and stable, so it is the safer source of truth. A mismatch is logged rather
-    // than followed, so the leak stays visible without breaking the run.
-    const statusUrl = `${BULK_ENDPOINT}?job_id=${encodeURIComponent(job.job_id)}`;
-    if (job.status_url && !String(job.status_url).startsWith(VERIMAILX_BASE)) {
-        log.warning(`The API returned status_url "${job.status_url}", which is not on ${VERIMAILX_BASE}. Ignoring it and polling the documented endpoint instead.`);
-    }
-
-    let final;
-    try {
-        final = await pollJob(statusUrl, apiKey, job.job_id);
-    } catch (err) {
-        log.error(err.message);
-        await pushUncharged(emails.map((email) => toErrorResult(email, err.message, 'full')));
-        await Actor.fail(err.message);
-        return;
-    }
-
-    if (final.summary) {
-        const s = final.summary;
-        log.info(`Verified: valid=${s.valid ?? 0} invalid=${s.invalid ?? 0} unknown=${s.unknown ?? 0} catch_all=${s.catch_all ?? 0} disposable=${s.disposable ?? 0} role=${s.role ?? 0}`);
-    }
-
-    if (!final.download_url) {
-        const message = 'The job completed but returned no download_url, so there are no per-address results to save.';
-        log.error(message);
-        await Actor.fail(message);
-        return;
-    }
-
-    let csvText;
-    try {
+    // A completed job normally carries every row. Older service builds return
+    // only a signed CSV link instead; kept so a service rollback cannot empty a run.
+    const onCompleted = async (final) => {
+        if (Array.isArray(final?.results) && final.results.length > 0) return;
+        if (!final?.download_url) return;
         const response = await request(final.download_url, {}, DOWNLOAD_TIMEOUT_MS, 'Results download');
         if (!response.ok) throw new Error(`Results download returned ${response.status} ${response.statusText}.`);
-        csvText = await response.text();
-    } catch (err) {
-        const message = `Could not download the results: ${err?.message ?? err}. The link is valid for ${final.download_url_expires_in ?? 3600}s — the job itself succeeded, so you can retrieve it manually with job_id ${final.job_id}.`;
-        log.error(message);
-        await Actor.fail(message);
-        return;
-    }
+        const { headers, records } = readCsv(await response.text());
+        log.info(`Results CSV columns: ${headers.join(', ') || '(none)'}`);
+        await takeRows(records, rowToActorResult);
+    };
 
-    const { headers, records } = readCsv(csvText);
-    // Logged so the exact column names of a real results file are visible in
-    // the run log rather than inferred.
-    log.info(`Results CSV columns: ${headers.join(', ') || '(none)'}`);
+    // ---- Splitting the list --------------------------------------------------
+    // One job per list meant one slow address (a catch-all that needs repeated
+    // checks) held every finished address in that job until the end, because a
+    // job's rows come back when the job completes. Many small jobs, all running
+    // at once on the service, confine a slow address to its own small job, and
+    // each job's rows are saved the moment it completes.
+    const chunkSize = emails.length <= WAIT_MAX_EMAILS
+        ? emails.length
+        : Math.min(CHUNK_MAX, Math.max(CHUNK_MIN, Math.ceil(emails.length / TARGET_JOBS)));
+    const chunks = [];
+    for (let i = 0; i < emails.length; i += chunkSize) chunks.push(emails.slice(i, i + chunkSize));
+    if (chunks.length > 1) log.info(`Split into ${chunks.length} jobs of up to ${chunkSize} addresses, all running at once.`);
 
-    let rowCount = 0;
-    let batch = [];
-    for (const record of records) {
-        if (limitReached) break;
-        rowCount += 1;
-        batch.push(rowToActorResult(record));
-        if (batch.length >= PUSH_BATCH_SIZE) {
-            await pushBatch(batch, eventName);
-            batch = [];
+    const submitWithRetry = async (chunk, wait) => {
+        for (let attempt = 1; ; attempt += 1) {
+            try {
+                return await submitJob(chunk, apiKey, { wait });
+            } catch (err) {
+                const retryable = /rate limit|did not answer|returned 5\d\d/i.test(err?.message ?? '');
+                if (!retryable || attempt >= SUBMIT_ATTEMPTS || pastDeadline()) throw err;
+                log.warning(`Submit failed (${err.message}); retrying in ${2 * attempt}s.`);
+                await sleep(2000 * attempt);
+            }
         }
-    }
-    await pushBatch(batch, eventName);
-    csvText = null;
+    };
 
-    if (rowCount === 0) {
-        const message = 'The results file contained no rows.';
-        log.error(message);
-        await Actor.fail(message);
-        return;
+    // ---- Submitting -----------------------------------------------------------
+    // A single small list may be answered inline (wait mode). Several jobs are
+    // submitted back to back without waiting, so they all run concurrently.
+    const failures = [];
+    let noCredits = null;
+    const jobs = [];
+    for (let index = 0; index < chunks.length; index += 1) {
+        if (limitReached || pastDeadline()) break;
+        const chunk = chunks[index];
+        const label = chunks.length > 1 ? `${index + 1}/${chunks.length}` : '1';
+        const wait = chunks.length === 1 && chunk.length <= WAIT_MAX_EMAILS
+            && Date.now() + WAIT_SUBMIT_TIMEOUT_MS < stopAt;
+
+        let job;
+        try {
+            job = await submitWithRetry(chunk, wait);
+        } catch (err) {
+            if (/not enough verimailx credits/i.test(err?.message ?? '')) noCredits = err.message;
+            else failures.push(err.message);
+            log.error(`Job ${label}: ${err.message}`);
+            if (noCredits) break;
+            continue;
+        }
+
+        if (job?.status === 'completed' && Array.isArray(job.results)) {
+            await takeJsonRows(job.results);
+            log.info(`Job ${label} finished at once: ${job.results.length} result(s), ${job.credits_used ?? '?'} credit(s) used.`);
+            continue;
+        }
+
+        jobs.push({
+            id: job.job_id,
+            label: chunks.length > 1 ? `${label} (${job.job_id})` : String(job.job_id),
+            statusUrl: `${BULK_ENDPOINT}?job_id=${encodeURIComponent(job.job_id)}&results=true`,
+            submittedAt: Date.now(),
+            lastCheck: 0,
+            notFound: 0,
+            everSeen: false,
+            lastPercent: -1,
+        });
+    }
+    if (jobs.length > 0) {
+        log.info(`${jobs.length} job(s) running server-side; collecting results as each one finishes.`);
     }
 
-    const missing = limitReached ? 0 : emails.length - rowCount;
-    if (missing > 0) {
-        log.warning(`${missing} submitted address(es) were not present in the results file.`);
+    // ---- Collecting -------------------------------------------------------------
+    // One status request at a time, round-robin over the open jobs, each job at
+    // most every POLL_INTERVAL_MS, so the request rate stays the same however
+    // many jobs are open.
+    let open = jobs.slice();
+    const settle = (job, state) => {
+        if (state === 'open') return;
+        open = open.filter((j) => j !== job);
+        if (state === 'failed') {
+            failures.push(job.error);
+            log.error(job.error);
+        } else {
+            log.info(`Job ${job.label} finished.`);
+        }
+    };
+    const check = async (job, finalSweep) => {
+        job.lastCheck = Date.now();
+        try {
+            settle(job, await checkJob(job, apiKey, { onRows: takeJsonRows, onCompleted, finalSweep }));
+        } catch (err) {
+            job.error = err?.message ?? String(err);
+            settle(job, 'failed');
+        }
+    };
+
+    while (open.length > 0 && !limitReached) {
+        if (pastDeadline()) {
+            // Last look at every open job: collect whatever has finished.
+            for (const job of open.slice()) await check(job, true);
+            break;
+        }
+        const job = open.reduce((a, b) => (a.lastCheck <= b.lastCheck ? a : b));
+        const due = job.lastCheck + POLL_INTERVAL_MS - Date.now();
+        if (due > 0) await sleep(Math.min(due, Math.max(0, stopAt - Date.now())));
+        if (pastDeadline()) continue;
+        await check(job, false);
+        await sleep(POLL_SPACING_MS);
+    }
+    await pushChain;
+
+    // ---- Addresses left without a verdict ------------------------------------
+    const unresolved = limitReached ? [] : emails.filter((e) => !seen.has(e));
+    let reason = null;
+    if (unresolved.length > 0) {
+        if (open.length > 0) reason = 'Not verified before this run\'s time limit. Raise the run timeout and run these again.';
+        else if (noCredits) reason = noCredits;
+        else reason = failures[0] ?? 'The verification service returned no result for this address.';
+        await pushUncharged(unresolved.map((email) => toErrorResult(email, reason, 'full')));
+        log.warning(`${unresolved.length} address(es) have no verdict and were not charged: ${reason}`);
     }
 
     log.info(`Done. saved=${saved} charged=${charged} of ${emails.length} submitted.`);
 
-    if (saved === 0) {
-        await Actor.fail('No results could be saved. See the log for details.');
+    const verified = emails.length - unresolved.length;
+    if (verified === 0 && open.length === 0) {
+        await Actor.fail(reason ?? 'No results could be saved. See the log for details.');
         return;
     }
-
+    if (unresolved.length > 0) {
+        await Actor.exit(`Verified ${verified} of ${emails.length}; ${unresolved.length} not verified and not charged. ${reason}`);
+        return;
+    }
     await Actor.exit();
 }
 

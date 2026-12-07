@@ -199,18 +199,15 @@ console.log(items);
 
 ## How long a run takes
 
-Verification is **asynchronous**. The Actor submits your whole list as one job, the verification service works through it server-side, and the Actor polls until it finishes — nothing holds a connection open, so there is no request-size ceiling and no batching to think about.
+Most addresses are verified in seconds. A few take longer — usually B2B catch-all domains, which need extra checks to resolve the real mailbox.
 
-Throughput depends on the list: addresses at fast, well-known providers resolve quickly, while slow or dead domains have to time out. Watch the progress line in the log:
+The Actor splits larger lists into small jobs that all run at once, and **saves each result as soon as its job finishes**, so a slow address only delays the handful of addresses in its own job. Lists of up to 100 addresses usually come back in a single call.
 
-```
-INFO Job 8f1c…c92 accepted: 5000 address(es), 5000 credit(s) reserved, 20000 remaining.
-INFO Verifying… 34% (1700/5000)
-```
+**Your run's timeout is respected.** If the run is about to hit its time limit (for example a short timeout set by Make, n8n, Zapier or an API call), the Actor stops about 20 seconds early, keeps every result it already has, and marks the remaining addresses `error` with the note *"Not verified before this run's time limit"*. Those addresses are **not charged**, and the run finishes as **succeeded** with a status message saying how many were verified. Re-run just those addresses, or raise the timeout.
 
-**Set the run timeout to cover the job.** Apify's default is 300 seconds. The Actor waits for a job for up to six hours, but the run's own timeout is the real limit — raise it in the run options before starting a large list.
+**Recommended timeout:** 5 minutes for a few hundred addresses, 10–15 minutes for a few thousand, longer for very large lists.
 
-Credits are reserved when the job is submitted and **refunded automatically if the job fails**, so a failed job costs you nothing.
+You are charged only for addresses the verification service returns a result for. Addresses marked `error` are never charged.
 
 ---
 
@@ -254,6 +251,12 @@ A: Yes — pass the scraper run's `datasetId` and the Actor reads the addresses 
 ---
 
 ## Changelog
+
+### 0.4.0 — Results saved as they finish, timeouts handled
+- Larger lists are split into small jobs that all run at once, and each job's results are saved and charged the moment it finishes. One slow address no longer holds back the rest of the list.
+- The Actor watches its own time limit. Shortly before it, it saves every finished result, records the unfinished addresses as not verified (and not charged), and finishes as **succeeded** instead of timing out with nothing saved.
+- Results are read straight from the job status (`results=true`) instead of a separate file download; the file download remains as a fallback.
+- Runs started from a file or dataset use less memory.
 
 ### 0.3.0 — Paid plan required
 - Runs started by users on a free Apify plan now exit immediately with a status message pointing to the [free edition](https://apify.com/cold_email_master/free-email-verifier), instead of verifying addresses the developer is never paid for. Nothing is verified and nothing is charged, and the run finishes as **succeeded** rather than failed, because this is a pricing boundary and not an error.
