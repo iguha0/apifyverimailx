@@ -211,6 +211,14 @@ You are charged only for addresses the verification service returns a result for
 
 ---
 
+## Need emails first? Use the Email Finder
+
+Have names and company domains but no email addresses? **[Email Finder](https://apify.com/cold_email_master/email-finder)** finds the work email from a first name, last name and company domain, with the same B2B catch-all resolution as this verifier. Every email comes back with a status and confidence score, and you pay only for emails found ($4 per 1,000; not-found rows are free).
+
+Typical flow: run a lead scraper, feed its dataset into the Email Finder, then send anything you collected elsewhere through this verifier before sending.
+
+---
+
 ## FAQ
 
 **Q: Why is this cheaper than every other verification service?**

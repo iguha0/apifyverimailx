@@ -15,7 +15,7 @@ Give this Actor a person's **first name**, **last name** and **company domain**,
 
 | Field | Description |
 |---|---|
-| `people` | List of people: `{"firstName": "Jane", "lastName": "Doe", "domain": "acme.com"}`. `fullName` works instead of first/last; `website` or a full URL works instead of `domain`. A plain string like `"Jane Doe, acme.com"` also works. |
+| `people` | List of people: `{"firstName": "Jane", "lastName": "Doe", "domain": "acme.com"}`. `fullName` works instead of first/last; `website` or a full URL works instead of `domain`. |
 | `firstName`, `lastName`, `domain` | A single lookup, handy for automations that call the Actor once per record. |
 | `peopleFileUrl` | Public link to a CSV with columns like `first_name, last_name, domain` (or `full_name, website`). Google Sheets CSV export links work. Max 10 MB. |
 | `datasetId` | Another Actor's dataset, e.g. a lead scraper's output. Records need a first name (or full name) and a domain or website. |
@@ -26,8 +26,7 @@ All sources are merged and duplicates removed. **Adding the last name noticeably
 {
   "people": [
     { "firstName": "Jane", "lastName": "Doe", "domain": "acme.com" },
-    { "fullName": "John Smith", "website": "https://www.globex.com" },
-    "Ana Ruiz, initech.com"
+    { "fullName": "John Smith", "website": "https://www.globex.com" }
   ]
 }
 ```

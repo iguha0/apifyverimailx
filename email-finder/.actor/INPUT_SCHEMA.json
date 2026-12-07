@@ -8,7 +8,7 @@
             "title": "People",
             "type": "array",
             "editor": "json",
-            "description": "A list of people. Each item: {\"firstName\": \"Jane\", \"lastName\": \"Doe\", \"domain\": \"acme.com\"}. \"fullName\" works instead of first/last, and \"website\" or a full URL works instead of \"domain\". A plain string like \"Jane Doe, acme.com\" is also accepted.",
+            "description": "A list of people. Each item: {\"firstName\": \"Jane\", \"lastName\": \"Doe\", \"domain\": \"acme.com\"}. \"fullName\" works instead of first/last, and \"website\" or a full URL works instead of \"domain\".",
             "prefill": [
                 {
                     "firstName": "Jane",
