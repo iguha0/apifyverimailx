@@ -12,3 +12,6 @@ apify_storage
 # The MCP server is a separate Actor that happens to live in this folder for now.
 # Move it to its own repository; it must never be part of this Actor's build.
 _verimailx-mcp-actor
+
+# The email finder is a separate Actor built from its own folder.
+email-finder

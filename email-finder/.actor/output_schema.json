@@ -1,0 +1,13 @@
+{
+    "actorOutputSchemaVersion": 1,
+    "title": "Email Finder output",
+    "description": "One record per person: the work email found, its status and confidence.",
+    "properties": {
+        "results": {
+            "type": "string",
+            "title": "Found emails",
+            "description": "One item per person in the input.",
+            "template": "{{links.apiDefaultDatasetUrl}}/items"
+        }
+    }
+}

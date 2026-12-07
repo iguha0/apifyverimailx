@@ -1,0 +1,11 @@
+{
+    "name": "verimailx-email-finder",
+    "version": "0.1.0",
+    "type": "module",
+    "description": "Apify Actor: find work emails from first name, last name and company domain with the VeriMailX Email Finder API.",
+    "main": "src/main.js",
+    "scripts": { "start": "node src/main.js", "test": "node test.js" },
+    "dependencies": { "apify": "^3.1.10" },
+    "engines": { "node": ">=18.0.0" },
+    "license": "ISC"
+}

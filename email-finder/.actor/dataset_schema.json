@@ -1,0 +1,124 @@
+{
+    "actorSpecification": 1,
+    "title": "Email Finder dataset",
+    "description": "One item per person.",
+    "fields": {
+        "type": "object",
+        "required": [
+            "status",
+            "found",
+            "checkedAt"
+        ],
+        "properties": {
+            "firstName": {
+                "type": [
+                    "string",
+                    "null"
+                ],
+                "title": "First name"
+            },
+            "lastName": {
+                "type": [
+                    "string",
+                    "null"
+                ],
+                "title": "Last name"
+            },
+            "domain": {
+                "type": [
+                    "string",
+                    "null"
+                ],
+                "title": "Domain"
+            },
+            "email": {
+                "type": [
+                    "string",
+                    "null"
+                ],
+                "title": "Email",
+                "description": "The work email found, lowercased. Null when none was found."
+            },
+            "status": {
+                "type": "string",
+                "title": "Status",
+                "description": "valid = safe to send; risky = accepted with a lower-confidence signal; invalid = does not accept mail; unknown = no confident verdict; not_found = no address met the confidence bar; invalid_input = missing name or bad domain; error = could not be looked up in this run"
+            },
+            "found": {
+                "type": "boolean",
+                "title": "Found",
+                "description": "True when an email was returned with status valid or risky. Only these rows are charged."
+            },
+            "safeToSend": {
+                "type": "boolean",
+                "title": "Safe to send"
+            },
+            "confidence": {
+                "type": [
+                    "number",
+                    "null"
+                ],
+                "title": "Confidence (0-100)"
+            },
+            "reason": {
+                "type": [
+                    "string",
+                    "null"
+                ],
+                "title": "Reason"
+            },
+            "charged": {
+                "type": "boolean",
+                "title": "Charged"
+            },
+            "checkedAt": {
+                "type": "string",
+                "title": "Checked at"
+            }
+        }
+    },
+    "views": {
+        "overview": {
+            "title": "Overview",
+            "transformation": {
+                "fields": [
+                    "firstName",
+                    "lastName",
+                    "domain",
+                    "email",
+                    "status",
+                    "confidence",
+                    "found"
+                ]
+            },
+            "display": {
+                "component": "table",
+                "properties": {
+                    "firstName": {
+                        "label": "First name"
+                    },
+                    "lastName": {
+                        "label": "Last name"
+                    },
+                    "domain": {
+                        "label": "Domain"
+                    },
+                    "email": {
+                        "label": "Email"
+                    },
+                    "status": {
+                        "label": "Status"
+                    },
+                    "confidence": {
+                        "label": "Confidence",
+                        "format": "number"
+                    },
+                    "found": {
+                        "label": "Found",
+                        "format": "boolean"
+                    }
+                }
+            }
+        }
+    }
+}

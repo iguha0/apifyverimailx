@@ -1,0 +1,17 @@
+{
+    "actorSpecification": 1,
+    "name": "email-finder",
+    "title": "Email Finder | Name + Domain to Verified Work Email | Catch-All Resolved",
+    "description": "Find work email addresses from a first name, last name and company domain. Each email comes back with a status and confidence score, including addresses at B2B catch-all domains. Pay only for emails found.",
+    "version": "0.1",
+    "buildTag": "latest",
+    "minMemoryMbytes": 128,
+    "maxMemoryMbytes": 1024,
+    "defaultMemoryMbytes": "min(256 + min(get(input, 'peopleFileUrl.length', 0) + get(input, 'datasetId.length', 0), 1) * 256, 1024)",
+    "meta": { "template": "empty" },
+    "input": "./INPUT_SCHEMA.json",
+    "dockerfile": "../Dockerfile",
+    "readme": "../README.md",
+    "output": "./output_schema.json",
+    "storages": { "dataset": "./dataset_schema.json" }
+}
