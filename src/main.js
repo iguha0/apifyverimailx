@@ -912,7 +912,7 @@ async function main() {
         await Actor.exit(`Verified ${verified} of ${emails.length}; ${unresolved.length} not verified and not charged. ${reason}`);
         return;
     }
-    await Actor.exit();
+    await Actor.exit(`Verified ${verified} email(s). Have names but no emails? Try cold_email_master/email-finder.`);
 }
 
 main().catch(async (err) => {

@@ -1,6 +1,6 @@
 {
     "title": "Email Finder Input",
-    "description": "Requires a paid Apify plan. Give each person a first name, a last name (optional, but it improves accuracy) and the company's domain or website. You can paste people, link a CSV file, or point at another Actor's dataset; all sources are merged and de-duplicated. You pay only for emails found.",
+    "description": "Give each person a first name, a last name (optional, but it improves accuracy) and the company's domain or website. A LinkedIn profile URL works in place of the name. Paste people, link a CSV file, or point at another Actor's dataset; all sources are merged and de-duplicated. You pay only for emails found. Free Apify plan: up to 10 people per run.",
     "type": "object",
     "schemaVersion": 1,
     "properties": {
@@ -8,7 +8,7 @@
             "title": "People",
             "type": "array",
             "editor": "json",
-            "description": "A list of people. Each item: {\"firstName\": \"Jane\", \"lastName\": \"Doe\", \"domain\": \"acme.com\"}. \"fullName\" works instead of first/last, and \"website\" or a full URL works instead of \"domain\".",
+            "description": "A list of people. Each item: {\"firstName\": \"Jane\", \"lastName\": \"Doe\", \"domain\": \"acme.com\"}. \"fullName\" works instead of first/last, a LinkedIn profile URL (\"linkedinUrl\") works instead of the name, and \"website\" or a full URL works instead of \"domain\".",
             "prefill": [
                 {
                     "firstName": "Jane",
@@ -41,13 +41,13 @@
             "type": "string",
             "editor": "textfield",
             "sectionCaption": "Bulk from a file or dataset",
-            "description": "Public link to a CSV with columns such as first_name, last_name, domain (or full_name, website). A Google Sheets CSV export link works. Max 10 MB."
+            "description": "Public link to a CSV with columns such as first_name, last_name, domain (or full_name, linkedin_url, website). A Google Sheets CSV export link works. Max 10 MB."
         },
         "datasetId": {
             "title": "Apify dataset ID",
             "type": "string",
             "editor": "textfield",
-            "description": "Look up the people in a dataset produced by another Actor (e.g. a lead scraper). Records need a first name (or full name) and a domain or website field."
+            "description": "Look up the people in a dataset produced by another Actor (e.g. a LinkedIn or lead scraper). Records need a first name, full name or LinkedIn profile URL, plus a domain or website field."
         }
     },
     "required": []

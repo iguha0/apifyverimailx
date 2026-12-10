@@ -44,11 +44,16 @@ const FOUND_STATUSES = new Set(['valid', 'risky']);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // ---------------------------------------------------------------------------
-// Plan gate — same rule as the verifier Actor. Apify pays the developer only
-// for runs by users on a paid plan, while every lookup still costs VeriMailX
-// credits, so free-plan runs stop at once with a message and cost nothing.
-// Fails closed: on the platform only an explicit "1" is served.
+// Plan gate. Apify pays the developer only for runs by users on a paid plan,
+// while every lookup still costs VeriMailX capacity. A hard block turned away
+// every Store visitor trying the Actor on Apify's free credit, so nobody ever
+// became a user and the Actor never ranked. Free-plan callers now get a small
+// trial per run (FREE_TRIAL_PEOPLE, default 10) and a clear note about the
+// cap; paid-plan callers are unlimited. Fails closed on the cap: on the
+// platform only an explicit "1" counts as paying.
 // ---------------------------------------------------------------------------
+const FREE_TRIAL_PEOPLE = Math.max(0, Number(process.env.FREE_TRIAL_PEOPLE ?? 10) || 0);
+
 function isFreePlanCaller() {
     if (process.env.ALLOW_FREE_PLAN === '1') return false;
     if (process.env.APIFY_IS_AT_HOME !== '1') return false;
@@ -79,6 +84,25 @@ const FIRST_KEYS = ['firstname', 'first', 'givenname', 'fname'];
 const LAST_KEYS = ['lastname', 'last', 'surname', 'familyname', 'lname'];
 const FULL_KEYS = ['fullname', 'name', 'personname', 'contactname'];
 const DOMAIN_KEYS = ['domain', 'companydomain', 'website', 'companywebsite', 'url', 'companyurl', 'emaildomain', 'site'];
+const LINKEDIN_KEYS = ['linkedinurl', 'linkedin', 'linkedinprofile', 'linkedinprofileurl', 'profileurl', 'personlinkedinurl'];
+
+const isLinkedIn = (v) => /(^|\.)linkedin\.com/i.test(clean(v).replace(/^[a-z]+:\/\//i, '').split('/')[0]);
+
+// "https://www.linkedin.com/in/jane-doe-4b1a2c3/" -> { first: "Jane", last: "Doe" }.
+// Public slugs are usually first-last plus an optional id suffix; anything
+// that does not look like that yields nothing rather than a guess.
+function nameFromLinkedIn(url) {
+    const m = clean(url).match(/linkedin\.com\/in\/([^/?#]+)/i);
+    if (!m) return null;
+    let slug;
+    try { slug = decodeURIComponent(m[1]); } catch { slug = m[1]; }
+    const parts = slug.toLowerCase().split('-').filter(Boolean);
+    while (parts.length > 2 && /\d/.test(parts[parts.length - 1])) parts.pop();
+    const words = parts.filter((w) => /^[\p{L}'.]+$/u.test(w));
+    if (words.length < 2) return null;
+    const cap = (w) => w.charAt(0).toUpperCase() + w.slice(1);
+    return { first: cap(words[0]), last: words.slice(1).map(cap).join(' ') };
+}
 
 function pickKey(obj, keys) {
     for (const [k, v] of Object.entries(obj ?? {})) {
@@ -99,6 +123,8 @@ function toPerson(raw) {
     }
     let firstName = pickKey(raw, FIRST_KEYS);
     let lastName = pickKey(raw, LAST_KEYS);
+    const linkedinUrl = pickKey(raw, LINKEDIN_KEYS)
+        || Object.values(raw).map(clean).find((v) => /linkedin\.com\/in\//i.test(v)) || '';
     if (!firstName) {
         const full = pickKey(raw, FULL_KEYS);
         if (full) {
@@ -107,12 +133,21 @@ function toPerson(raw) {
             if (!lastName) lastName = parts.join(' ');
         }
     }
-    const domain = normaliseDomain(pickKey(raw, DOMAIN_KEYS));
-    return { firstName, lastName, domain };
+    if (!firstName && linkedinUrl) {
+        const n = nameFromLinkedIn(linkedinUrl);
+        if (n) { firstName = n.first; if (!lastName) lastName = n.last; }
+    }
+    // Never take a LinkedIn link as the company website.
+    let domainRaw = '';
+    for (const [k, v] of Object.entries(raw ?? {})) {
+        if (DOMAIN_KEYS.includes(keyOf(k)) && clean(v) && !isLinkedIn(v)) { domainRaw = clean(v); break; }
+    }
+    const domain = normaliseDomain(domainRaw);
+    return linkedinUrl ? { firstName, lastName, domain, linkedinUrl } : { firstName, lastName, domain };
 }
 
 function validatePerson(p) {
-    if (!p?.firstName) return 'First name is missing.';
+    if (!p?.firstName) return p?.linkedinUrl ? 'Could not read a name from the LinkedIn URL; add firstName/lastName.' : 'First name is missing.';
     if (!p.domain) return 'Company domain is missing.';
     if (!DOMAIN_RE.test(p.domain)) return `"${p.domain}" is not a valid company domain.`;
     return null;
@@ -150,7 +185,7 @@ async function readPeopleFromUrl(url) {
     const rows = parseCsv(text);
     if (rows.length === 0) return [];
     const header = rows[0].map((h) => keyOf(h));
-    const known = [...FIRST_KEYS, ...LAST_KEYS, ...FULL_KEYS, ...DOMAIN_KEYS];
+    const known = [...FIRST_KEYS, ...LAST_KEYS, ...FULL_KEYS, ...DOMAIN_KEYS, ...LINKEDIN_KEYS];
     if (header.some((h) => known.includes(h))) {
         return rows.slice(1).map((r) => Object.fromEntries(rows[0].map((h, i) => [h, r[i] ?? ''])));
     }
@@ -276,6 +311,7 @@ function resultRecord(person, row) {
         firstName: person.firstName,
         lastName: person.lastName || null,
         domain: person.domain,
+        ...(person.linkedinUrl ? { linkedinUrl: person.linkedinUrl } : {}),
         email,
         status,
         found,
@@ -292,6 +328,7 @@ function errorRecord(person, message, status = 'error') {
         firstName: person.firstName || null,
         lastName: person.lastName || null,
         domain: person.domain || null,
+        ...(person.linkedinUrl ? { linkedinUrl: person.linkedinUrl } : {}),
         email: null,
         status,
         found: false,
@@ -310,7 +347,8 @@ async function main() {
     await Actor.init();
 
     log.info(`plan-flag=${process.env.APIFY_USER_IS_PAYING ?? 'absent'} onPlatform=${process.env.APIFY_IS_AT_HOME === '1'}`);
-    if (isFreePlanCaller()) {
+    const freePlan = isFreePlanCaller();
+    if (freePlan && FREE_TRIAL_PEOPLE === 0) {
         log.warning('This Actor is available to users on a paid Apify plan. Nothing was looked up and nothing was charged.');
         await Actor.exit('Requires a paid Apify plan. On a paid plan and seeing this? Report it through the Actor Issues tab.');
         return;
@@ -346,6 +384,18 @@ async function main() {
         people.push(p);
     }
     if (duplicates) log.info(`Skipped ${duplicates} duplicate person/domain pair(s).`);
+
+    // Free-plan trial cap: look up the first FREE_TRIAL_PEOPLE people, return
+    // the rest as uncharged rows that say why, so nothing silently disappears.
+    let trialSkipped = 0;
+    if (freePlan && people.length > FREE_TRIAL_PEOPLE) {
+        const rest = people.splice(FREE_TRIAL_PEOPLE);
+        trialSkipped = rest.length;
+        for (const p of rest) {
+            invalid.push(errorRecord(p, `Free Apify plan: up to ${FREE_TRIAL_PEOPLE} people per run. Upgrade to any paid Apify plan for unlimited lookups.`, 'free_plan_limit'));
+        }
+        log.warning(`Free Apify plan: looking up the first ${FREE_TRIAL_PEOPLE} of ${FREE_TRIAL_PEOPLE + trialSkipped} people. The rest are in the output, not charged.`);
+    }
     if (invalid.length) log.warning(`${invalid.length} row(s) skipped: missing first name or a valid domain. They are in the output, not charged.`);
 
     let saved = 0;
@@ -513,7 +563,9 @@ async function main() {
         await Actor.fail(reason ?? 'No results could be saved.');
         return;
     }
-    const summary = `Found ${found} email(s) for ${people.length} person(s).`;
+    let summary = `Found ${found} email(s) for ${people.length} person(s).`;
+    if (trialSkipped) summary += ` Free plan: ${trialSkipped} more not looked up (limit ${FREE_TRIAL_PEOPLE} per run; any paid Apify plan removes it).`;
+    summary += ' Next: verify existing lists with cold_email_master/bulk-email-verifier-validator.';
     if (unfinished.length) {
         await Actor.exit(`${summary} ${unfinished.length} not looked up and not charged. ${reason}`);
         return;

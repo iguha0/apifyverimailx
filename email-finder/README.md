@@ -1,6 +1,6 @@
-## Email Finder — name + company domain to a verified work email
+## Email Finder — name or LinkedIn URL + company domain to a verified work email
 
-Give this Actor a person's **first name**, **last name** and **company domain**, and it returns their **work email address** with a status and a confidence score. It works in bulk: paste a list, link a CSV, or chain it after any lead scraper.
+Give this Actor a person's **first name**, **last name** (or their **LinkedIn profile URL**) and **company domain**, and it returns their **work email address** with a status and a confidence score. It works in bulk: paste a list, link a CSV, or chain it after any lead scraper.
 
 **You pay only for emails found.** People with no email found, rows with a missing name or bad domain, and anything the run could not finish are returned in the output and **never charged**.
 
@@ -15,10 +15,10 @@ Give this Actor a person's **first name**, **last name** and **company domain**,
 
 | Field | Description |
 |---|---|
-| `people` | List of people: `{"firstName": "Jane", "lastName": "Doe", "domain": "acme.com"}`. `fullName` works instead of first/last; `website` or a full URL works instead of `domain`. |
+| `people` | List of people: `{"firstName": "Jane", "lastName": "Doe", "domain": "acme.com"}`. `fullName` or a LinkedIn profile URL (`linkedinUrl`) works instead of first/last; `website` or a full URL works instead of `domain`. |
 | `firstName`, `lastName`, `domain` | A single lookup, handy for automations that call the Actor once per record. |
-| `peopleFileUrl` | Public link to a CSV with columns like `first_name, last_name, domain` (or `full_name, website`). Google Sheets CSV export links work. Max 10 MB. |
-| `datasetId` | Another Actor's dataset, e.g. a lead scraper's output. Records need a first name (or full name) and a domain or website. |
+| `peopleFileUrl` | Public link to a CSV with columns like `first_name, last_name, domain` (or `full_name, linkedin_url, website`). Google Sheets CSV export links work. Max 10 MB. |
+| `datasetId` | Another Actor's dataset, e.g. a lead scraper's output. Records need a first name, full name or LinkedIn profile URL, plus a domain or website. |
 
 All sources are merged and duplicates removed. **Adding the last name noticeably improves results.**
 
@@ -26,7 +26,8 @@ All sources are merged and duplicates removed. **Adding the last name noticeably
 {
   "people": [
     { "firstName": "Jane", "lastName": "Doe", "domain": "acme.com" },
-    { "fullName": "John Smith", "website": "https://www.globex.com" }
+    { "fullName": "John Smith", "website": "https://www.globex.com" },
+    { "linkedinUrl": "https://www.linkedin.com/in/jane-roe-4b1a2c3", "domain": "initech.com" }
   ]
 }
 ```
@@ -58,6 +59,7 @@ One record per person:
 | `not_found` | No address met the confidence bar. Adding a last name or correcting the domain often helps. | No |
 | `invalid` / `unknown` | The candidate address does not accept mail, or no confident verdict was reached. | No |
 | `invalid_input` | Missing first name or not a valid domain. | No |
+| `free_plan_limit` | Over the 10-person free-plan limit for this run. | No |
 | `error` | Not looked up in this run (e.g. the run's time limit was reached). | No |
 
 Filter on `safeToSend` for a clean sending list.
@@ -72,13 +74,21 @@ Already have emails? Use **[Email Verifier & Validator](https://apify.com/cold_e
 
 ### Plans
 
-Requires a paid Apify plan. Runs from free-plan accounts stop immediately and cost nothing.
+Works on every Apify plan. On the **free plan** each run looks up the first **10 people**; the rest come back as `free_plan_limit`, uncharged. Any paid Apify plan removes the limit.
+
+### LinkedIn URLs
+
+The name is read from the profile URL (`linkedin.com/in/jane-doe-4b1a2c3` → Jane Doe). The company domain is still needed. If a URL has no readable name (e.g. `linkedin.com/in/jdoe`), add `firstName`/`lastName` to that row.
 
 ### Support
 
 Questions or a result that looks wrong? Open an issue on the Actor's **Issues** tab.
 
 ## Changelog
+
+### 0.2.0
+- Free Apify plan accounts can now try the Actor: up to 10 people per run.
+- LinkedIn profile URLs accepted in place of the name (`linkedinUrl`, CSV column or dataset field).
 
 ### 0.1.0
 - First release: bulk and single lookups, CSV and dataset input, parallel batches, results saved as they finish, deadline-aware runs, separate pricing for valid and risky finds.

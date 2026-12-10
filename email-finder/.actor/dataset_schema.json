@@ -31,6 +31,14 @@
                 ],
                 "title": "Domain"
             },
+            "linkedinUrl": {
+                "type": [
+                    "string",
+                    "null"
+                ],
+                "title": "LinkedIn URL",
+                "description": "The LinkedIn profile URL given in the input, when one was used."
+            },
             "email": {
                 "type": [
                     "string",
@@ -42,7 +50,7 @@
             "status": {
                 "type": "string",
                 "title": "Status",
-                "description": "valid = safe to send; risky = accepted with a lower-confidence signal; invalid = does not accept mail; unknown = no confident verdict; not_found = no address met the confidence bar; invalid_input = missing name or bad domain; error = could not be looked up in this run"
+                "description": "valid = safe to send; risky = accepted with a lower-confidence signal; invalid = does not accept mail; unknown = no confident verdict; not_found = no address met the confidence bar; invalid_input = missing name or bad domain; error = could not be looked up in this run free_plan_limit = over the free-plan limit for this run, not looked up."
             },
             "found": {
                 "type": "boolean",
