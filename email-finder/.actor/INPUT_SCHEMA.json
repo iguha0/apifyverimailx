@@ -5,15 +5,19 @@
     "schemaVersion": 1,
     "properties": {
         "people": {
-            "title": "People",
+            "title": "People (name or LinkedIn URL + company domain)",
             "type": "array",
             "editor": "json",
             "description": "A list of people. Each item: {\"firstName\": \"Jane\", \"lastName\": \"Doe\", \"domain\": \"acme.com\"}. \"fullName\" works instead of first/last, a LinkedIn profile URL (\"linkedinUrl\") works instead of the name, and \"website\" or a full URL works instead of \"domain\".",
             "prefill": [
                 {
-                    "firstName": "Jane",
-                    "lastName": "Doe",
-                    "domain": "acme.com"
+                    "firstName": "Patrick",
+                    "lastName": "Collison",
+                    "domain": "stripe.com"
+                },
+                {
+                    "fullName": "Brian Chesky",
+                    "website": "https://www.airbnb.com"
                 }
             ]
         },
