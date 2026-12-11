@@ -148,7 +148,11 @@ function toPerson(raw) {
 
 function validatePerson(p) {
     if (!p?.firstName) return p?.linkedinUrl ? 'Could not read a name from the LinkedIn URL; add firstName/lastName.' : 'First name is missing.';
-    if (!p.domain) return 'Company domain is missing.';
+    if (!p.domain) {
+        return p.linkedinUrl
+            ? 'A LinkedIn URL needs the company domain or website too (e.g. "domain": "acme.com"): the email is looked up at that company.'
+            : 'Company domain is missing. Add the domain or website of the company the person works at (e.g. acme.com).';
+    }
     if (!DOMAIN_RE.test(p.domain)) return `"${p.domain}" is not a valid company domain.`;
     return null;
 }
@@ -443,9 +447,20 @@ async function main() {
 
     await save(invalid);
 
+    // Nothing usable is an input problem, not a crash: every row is already in
+    // the dataset (uncharged) with the reason, so finish cleanly with a message
+    // that says what to add. Failing the run here only hurt the Actor's quality
+    // score and showed users a red FAILED for a fixable input.
     if (people.length === 0) {
         await chain;
-        await Actor.fail('No usable people in the input. Each needs a first name and a company domain.');
+        const missingDomain = invalid.some((r) => /domain/i.test(String(r.reason ?? '')));
+        const message = raw.length === 0
+            ? 'No people in the input. Add a first name (or full name, or LinkedIn URL) and the company domain for each person.'
+            : missingDomain
+                ? 'Nothing looked up and nothing charged: each person needs the company domain or website (e.g. acme.com), including rows given as a LinkedIn URL. See the reason column in the results.'
+                : 'Nothing looked up and nothing charged: each person needs a first name (or full name, or LinkedIn URL) and a company domain. See the reason column in the results.';
+        log.warning(message);
+        await Actor.exit(message);
         return;
     }
 

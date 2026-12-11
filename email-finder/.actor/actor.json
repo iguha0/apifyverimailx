@@ -1,7 +1,7 @@
 {
     "actorSpecification": 1,
     "name": "email-finder",
-    "title": "Email Finder | Name or LinkedIn URL to Verified Work Email",
+    "title": "Email Finder | Name or LinkedIn + Domain to Verified Work Email",
     "description": "Find verified work emails from a name or LinkedIn profile URL plus company domain. Each result has a status and 0-100 confidence score, with B2B catch-all domains resolved instead of guessed. Bulk via list, CSV or dataset. Pay only for emails found. Free plan: 10 per run.",
     "version": "0.2",
     "buildTag": "latest",

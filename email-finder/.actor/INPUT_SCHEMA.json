@@ -1,6 +1,6 @@
 {
     "title": "Email Finder Input",
-    "description": "Give each person a first name, a last name (optional, but it improves accuracy) and the company's domain or website. A LinkedIn profile URL works in place of the name. Paste people, link a CSV file, or point at another Actor's dataset; all sources are merged and de-duplicated. You pay only for emails found. Free Apify plan: up to 10 people per run.",
+    "description": "Every person needs the company domain or website (e.g. acme.com), plus a first name, a full name or a LinkedIn profile URL. A last name is optional but improves accuracy. Paste people, link a CSV file, or point at another Actor's dataset; all sources are merged and de-duplicated. You pay only for emails found. Free Apify plan: up to 10 people per run.",
     "type": "object",
     "schemaVersion": 1,
     "properties": {
@@ -8,7 +8,7 @@
             "title": "People (name or LinkedIn URL + company domain)",
             "type": "array",
             "editor": "json",
-            "description": "A list of people. Each item: {\"firstName\": \"Jane\", \"lastName\": \"Doe\", \"domain\": \"acme.com\"}. \"fullName\" works instead of first/last, a LinkedIn profile URL (\"linkedinUrl\") works instead of the name, and \"website\" or a full URL works instead of \"domain\".",
+            "description": "A list of people. Each item: {\"firstName\": \"Jane\", \"lastName\": \"Doe\", \"domain\": \"acme.com\"}. \"fullName\" works instead of first/last, a LinkedIn profile URL (\"linkedinUrl\") works instead of the name, and \"website\" or a full URL works instead of \"domain\". The company domain is always required, also with a LinkedIn URL.",
             "prefill": [
                 {
                     "firstName": "Patrick",

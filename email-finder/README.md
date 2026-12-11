@@ -1,4 +1,4 @@
-## Email Finder: find anyone's work email from a name or LinkedIn URL
+## Email Finder: find anyone's work email from a name or LinkedIn URL plus company domain
 
 **Email Finder** finds a person's **work email address** from their **first name, last name and company domain**, or from their **LinkedIn profile URL** plus the company domain. Every email is verified before you get it: you receive a `valid` or `risky` status, a 0–100 confidence score and a `safeToSend` flag, so you can send straight from the results without a separate verification step.
 
